@@ -22,7 +22,7 @@ async def get_parser_state(state: FSMContext) -> bool:
     return parser_state
 
 
-async def get_key_by_state(state: FSMContext):
+async def get_key_by_state(state: FSMContext) -> str:
     """Получаю ключ в зависимости от состояния"""
     curr_state = await state.get_state()
     if curr_state == Menu.choose_main_cat.state:
@@ -40,3 +40,9 @@ async def get_sub_cats(state: FSMContext) -> list[TelegramSubCategory]:
     if sub_cats is None:
         return []
     return sub_cats
+
+
+async def turn_off_parser_state(state: FSMContext) -> None:
+    await state.update_data(parser_state=False)
+
+    await state.set_state(Menu.menu)
