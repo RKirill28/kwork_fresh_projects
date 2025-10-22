@@ -26,4 +26,4 @@ pip-delete-this-arg.txt
 .pytest_cache/
 
 # GEMINI
-GEMINI.md
+./GEMINI.md
