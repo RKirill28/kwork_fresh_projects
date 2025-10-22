@@ -17,7 +17,14 @@ def build_project_message(project: ProjectData):
 
 
 def _format_project_description(project_description: str) -> str:
-    markup = {"&bull;": "· ", "&mdash;": "—"}
+    markup = {
+        "&bull;": "· ",
+        "&mdash;": "—",
+        "&ndash;": "—",
+        "&nbsp;": " ",
+        "&laquo;": "«",
+        "&raquo;": "»",
+    }
     for tag, translate in markup.items():
         project_description = project_description.replace(tag, translate)
-    return project_description
+    return project_description.strip()

@@ -19,16 +19,6 @@ def parse(path: Path) -> list[TelegramCategory]:
         raise CategoryParserException(f"Ошибка валидации: {e.json()}")
 
 
-# def get_sub_cats(categories: list[TelegramCategory], cat_id: int) -> list[TelegramSubCategory] | list[TelegramAttr]:
-# def get_categories(cats: list[Category] | list[SubCategory] | list[Attr]) -> list[TelegramCategory]:
-#     return [
-#         TelegramCategory(
-#             selected=False,
-#         )
-#         for cat in cats
-#     ]
-
-
 def get_sub_cats(
     categories: list[TelegramCategory], cat_id: int
 ) -> list[TelegramSubCategory] | list[TelegramAttr]:

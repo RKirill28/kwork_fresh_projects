@@ -1,13 +1,17 @@
 import logging
+import pathlib
 
-from aiogram.types import ErrorEvent, Message, CallbackQuery
+from aiogram.types import ErrorEvent, Message, CallbackQuery, BufferedInputFile
 from aiogram.filters import CommandStart, StateFilter
 from aiogram.filters.exception import ExceptionTypeFilter
-from aiogram import Router, F
+from aiogram import Bot, Router, F
 from aiogram.fsm.context import FSMContext
 
 from services.categories_parser_service import parse
-from services.kwork_api_service import KworkApiBan, KworkApiError
+from services.kwork_api_service import (
+    IKworkApiService,
+    KworkApiError,
+)
 from services.storage_service import (
     StorageServiceException,
     get_categories,
@@ -23,25 +27,20 @@ from business.models.category import (
     CategoryData,
 )
 
+from business.parsing_service import ParserService
+from business.models.project import ProjectData
+
 from bot.texts import SETTINGS_MENU, WELCOME_MESS, MAIN_MENU, CHOICE_CATS_MENU
 from bot.exception import TelegramBotException
 from bot.states import Menu
 from bot.keyboards import *
-
 from bot.services.category_service import (
     build_category_data,
     set_selected_cats,
     change_selected,
     build_selected_cats_text,
 )
-from bot.services.parser_service import toggle_parser, run_parser
-from bot.services.state_service import (
-    get_parser_state,
-    get_sub_cats,
-    init_menu_state,
-    get_key_by_state,
-)
-from bot.services.message_service import build_project_message
+from bot.services import state_service, message_service
 
 from config import settings
 
@@ -57,27 +56,34 @@ CATEGORIES_STATE_TYPE = (
 
 
 @router.error(ExceptionTypeFilter(TelegramBotException))
-async def error(event: ErrorEvent):
+async def error(event: ErrorEvent, bot: Bot):
     """Отлавливает ошибки типа TelegramBotException и логгирует их"""
     user_id = None
     if event.update.callback_query is not None:
         user_id = event.update.callback_query.from_user.id
+        await event.update.callback_query.answer() # если до ошибки не обработал
     elif (
         event.update.message is not None and event.update.message.from_user is not None
     ):
         user_id = event.update.message.from_user.id
 
-    if user_id is not None and event.bot is not None:
-        await event.bot.send_message(
+    if user_id:
+        await bot.send_message(
             chat_id=user_id,
             text=f"Извини, произошла ошибка: {event.exception}. Попробуйте еще раз.",
         )
-
     logger.critical(event.exception)
 
 
-@router.callback_query(F.data == "parser_toggle")
-async def parser_toggle(cb: CallbackQuery, state: FSMContext):
+async def on_new_project(cb: CallbackQuery, project: ProjectData) -> None:
+    await cb.message.answer(
+        message_service.build_project_message(project),
+        reply_markup=project_link(project.id)
+    )
+
+
+@router.callback_query(F.data == 'start_parser')
+async def start_parser(cb: CallbackQuery, state: FSMContext, api_service: IKworkApiService) -> None:
     categories = get_categories(cb.from_user.id)
     if not categories:
         await cb.answer(
@@ -87,32 +93,48 @@ async def parser_toggle(cb: CallbackQuery, state: FSMContext):
         )
         return
 
-    await toggle_parser(state)
-    parser_state = await get_parser_state(state)
+    sleep = get_parser_delay(cb.from_user.id)
+    new_project_callback = lambda project: on_new_project(cb, project)
 
-    await cb.message.edit_reply_markup(reply_markup=show_parser_menu(parser_state))
+    parse_service = ParserService(
+        api_service,
+        on_new_project=new_project_callback,
+        sleep=sleep,
+        user_id=cb.from_user.id,
+    )
+    task = await parse_service.start(categories)
 
-    if parser_state is True:
-        await cb.answer("👏 Теперь ты будешь получать новые проекты в этот чат!")
+    await state.update_data(parser=parse_service)
+    await state.update_data(parser_state=True)
+    await state.set_state(Menu.parsing)
 
-        try:
-            async for new_projects in run_parser(categories, cb.from_user.id, state):
-                if new_projects is KworkApiBan:
-                    await cb.message.answer("❌ API временно заблокирован...")
-                    await show_menu(cb.message, state)
-                    break
+    await cb.answer("👏 Теперь ты будешь получать новые проекты в этот чат!")
+    await cb.message.edit_reply_markup(
+        reply_markup=show_parser_menu(parse_service.get_state())
+    )
+    try:
+        await task
+    except KworkApiError as e:
+        logger.error(f'Did not get request {e}')
+        # raise TelegramBotException('Ошибка при попытке сделать запрос.')
 
-                for project in new_projects:
-                    url = f"https://kwork.ru/projects/{project.id}/view"
-                    await cb.message.answer(
-                        build_project_message(project), reply_markup=project_link(url)
-                    )
-        except KworkApiError as e:
-            await cb.message.answer(f"Произошла ошибка:\n{e}")
 
-    else:
-        await cb.answer("Парсер остановлен!", show_alert=True)
+@router.callback_query(F.data == 'stop_parser')
+async def stop_parser(cb: CallbackQuery, state: FSMContext) -> None:
+    parser: ParserService | None = await state.get_value('parser') 
+    if not parser:
+        logger.error('Did not get parser object!')
+        raise TelegramBotException('Не удалось получить объект парсера при попытке остановить его.')
+    
+    await parser.stop()
+    await state.update_data(parser_state=False)
+    await state.set_state(Menu.menu)
 
+    await cb.answer('Парсер успешно остановлен!')
+    await cb.message.edit_reply_markup(
+        reply_markup=show_parser_menu(False)
+    )
+     
 
 @router.callback_query(Menu.parsing)
 async def parsing_alert(cb: CallbackQuery):
@@ -134,15 +156,15 @@ async def start(mess: Message) -> None:
 @router.message(F.text.contains("Главное меню"))
 async def show_menu(mess: Message, state: FSMContext) -> None:
     user_cats = get_categories(mess.from_user.id)
-    # category_ids = get_category_ids(mess.from_user.id)
     cats = set_selected_cats(parsed_categories, user_cats)
 
     await state.update_data(main_cats=cats, res=set(user_cats))
 
-    await init_menu_state(state)
-    parser_state = await get_parser_state(state)
+    await state_service.init_menu_state(state)
+    parser_state = await state_service.get_parser_state(state)
     if parser_state is None:
-        raise TelegramBotException
+        logger.error('Did not get parser state!')
+        raise TelegramBotException('Не смог получить состояние парсера.')
 
     await mess.answer(text=MAIN_MENU, reply_markup=show_parser_menu(parser_state))
 
@@ -151,7 +173,7 @@ async def show_menu(mess: Message, state: FSMContext) -> None:
 async def back_to_menu(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
 
-    parser_state = await get_parser_state(state)
+    parser_state = await state_service.get_parser_state(state)
     await cb.message.edit_text(MAIN_MENU, reply_markup=show_parser_menu(parser_state))
 
 
@@ -200,7 +222,6 @@ async def choose_cat_menu(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
 
     user_cats = get_categories(cb.from_user.id)
-    # category_ids = get_category_ids(cb.from_user.id)
     cats = set_selected_cats(parsed_categories, user_cats)
 
     await state.update_data(main_cats=cats, res=set(user_cats))
@@ -223,7 +244,7 @@ async def select_cat(cb: CallbackQuery, state: FSMContext):
 
     id = int(cb.data.split(":")[-1])
 
-    cats_key = await get_key_by_state(state)
+    cats_key = await state_service.get_key_by_state(state)
     cats: CATEGORIES_STATE_TYPE = await state.get_value(cats_key)
     if cats is None:
         raise TelegramBotException(f"Нету {cats_key}")
@@ -233,7 +254,8 @@ async def select_cat(cb: CallbackQuery, state: FSMContext):
 
     res: set[CategoryData] | None = await state.get_value("res")
     if res is None:
-        raise TelegramBotException
+        logger.error('Did not get set[CategoryData]')
+        raise TelegramBotException('Не смог получить set[CategoryData].')
 
     category_data = await build_category_data(state, id)
 
@@ -265,7 +287,7 @@ async def back_cat(cb: CallbackQuery, state: FSMContext):
         reply_markup = get_category_menu(parsed_categories)
         await state.set_state(Menu.choose_main_cat)
     elif curr_state == Menu.choose_attr:
-        sub_cats = await get_sub_cats(state)
+        sub_cats = await state_service.get_sub_cats(state)
 
         text = CHOICE_CATS_MENU.format(
             selected_cats_text=build_selected_cats_text(parsed_categories)
@@ -273,6 +295,7 @@ async def back_cat(cb: CallbackQuery, state: FSMContext):
         reply_markup = get_category_menu(sub_cats)
         await state.set_state(Menu.choose_sub_cat)
     else:
+        logger.error('Did not move back, do not know state!')
         raise TelegramBotException("Не перешел назад, не знаю состояния!")
     await cb.message.edit_text(text, reply_markup=reply_markup)
 
@@ -290,8 +313,8 @@ async def save(cb: CallbackQuery, state: FSMContext):
     try:
         save_categories(cb.from_user.id, res)
     except StorageServiceException as e:
-        await cb.answer("Произошла ошибка!", show_alert=True)
-        return
+        logger.error(f'Did not save cats by error: {e}')
+        raise TelegramBotException('Неудалось сохранить выбранные вами категории :(')
 
     await cb.message.edit_text(MAIN_MENU, reply_markup=show_parser_menu(False))
     await state.set_state(Menu.menu)
@@ -309,7 +332,8 @@ async def choose_sub_cat(cb: CallbackQuery, state: FSMContext, id: str):
             cats = cat.sub_categories
             break
     if cats is None:
-        raise TelegramBotException
+        logger.error('Did not get cats!')
+        raise TelegramBotException('Почему то не получил категории!')
 
     await state.update_data(sub_cats=cats)
 
@@ -327,7 +351,8 @@ async def choose_attr(cb: CallbackQuery, state: FSMContext, id: str):
         "sub_cats"
     )
     if sub_cats_from_state is None:
-        raise TelegramBotException
+        logger.error('Did not get sub_cats_from_state!')
+        raise TelegramBotException('Не смог получить некоторые данные для работы приложения!')
 
     attrs = None
     for sub_cat in sub_cats_from_state:
@@ -347,4 +372,6 @@ async def choose_attr(cb: CallbackQuery, state: FSMContext, id: str):
 
 @router.message(F.text.contains("Об авторе бота"))
 async def about_author(mess: Message) -> None:
-    await mess.answer("dfsd")
+    with open('/home/roca/kwork_fresh_wants/src/bot/images/ооаоаа.jpeg', 'rb') as f:
+        buff = BufferedInputFile(f.read(), 'ooaoaa')
+    await mess.answer_photo(buff)

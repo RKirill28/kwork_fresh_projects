@@ -11,7 +11,6 @@ from business.models.category import (
     TelegramCategory,
     TelegramSubCategory,
     TelegramAttr,
-    CategoryData,
 )
 
 
@@ -33,9 +32,9 @@ class ChooseCategoryData(CallbackData, prefix="choose_category"):
     attr_id: int | None
 
 
-def project_link(url: str) -> InlineKeyboardMarkup:
+def project_link(id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🌎 Перейти к проекту", url=url)]]
+        inline_keyboard=[[InlineKeyboardButton(text="🌎 Перейти к проекту", url=f'https://kwork.ru/projects/{id}/view')]]
     )
 
 
@@ -60,7 +59,7 @@ def show_parser_menu(parser_state: bool) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="⏸️ Стоп" if parser_state else "▶️ Старт",
-                    callback_data="parser_toggle",
+                    callback_data="stop_parser" if parser_state else "start_parser",
                 )
             ],
         ]

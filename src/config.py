@@ -11,9 +11,14 @@ class FileConfig(BaseSettings):
     cats_path: Path
 
 
+class WebshareProxyService(BaseSettings):
+    api_key: str
+
+
 class Settings(BaseSettings):
     bot_config: BotConfig
     file_config: FileConfig
+    webshare: WebshareProxyService
 
     model_config = SettingsConfigDict(
         env_file=(

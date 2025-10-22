@@ -9,13 +9,24 @@ from aiogram.enums import ParseMode
 
 from config import settings
 
+from argparse import ArgumentParser
+
 from bot.handlers import router
+from bot.middlewares import DIMiddleware
 
 from services.storage_service import init_json_file
 
+from services.webshare_proxy.proxy_format import get_queue_proxies
 
-async def main():
+
+async def main(proxy: bool):
     dp = Dispatcher(storage=MemoryStorage())
+
+    cfg_middleware = DIMiddleware()
+    if proxy:
+        queue_proxies = get_queue_proxies()
+        cfg_middleware.proxies = queue_proxies
+
     bot = Bot(
         token=settings.bot_config.token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
@@ -23,6 +34,8 @@ async def main():
     await bot.delete_webhook(drop_pending_updates=True)
 
     dp.include_router(router)
+    dp.callback_query.middleware(cfg_middleware)
+    dp.message.middleware(cfg_middleware)
 
     await dp.start_polling(bot)
 
@@ -46,4 +59,12 @@ if __name__ == "__main__":
 
     # logger.addHandler(file_handler) - # WARN add after deploy
 
-    asyncio.run(main())
+    argparser = ArgumentParser(
+        prog="Kwork parser",
+        description="A parser that allows you to track the exchange",
+    )
+    argparser.add_argument("--proxy", action="store_true", help="Set it for use proxy")
+    args = argparser.parse_args()
+    is_proxy: bool = args.proxy
+
+    asyncio.run(main(is_proxy))
